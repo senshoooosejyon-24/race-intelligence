@@ -17,6 +17,7 @@ from .model import Entrant, predict
 ROOT = Path(__file__).resolve().parents[2]
 DB = ROOT / "data" / "race.db"
 RAW = ROOT / "data" / "raw"
+RAW.mkdir(parents=True, exist_ok=True)
 
 def _load_and_store(text: str, d: date, source: str) -> bool:
     races = boat.parse_program(text)
