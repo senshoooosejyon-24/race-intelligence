@@ -1,0 +1,123 @@
+"""過去データで重みを学習し、時系列分割の検証期間で評価する。
+
+- 学習: Plackett-Luce（1〜3着の順序）の対数尤度を勾配上昇で最大化、L2正則化つき。
+- 分割: 日付順に前80%を学習、後20%を検証。検証期間は学習に使わない。
+- 保存: 検証で現行ベースラインのLog Lossを上回った場合のみ data/model_weights.json へ。
+"""
+from __future__ import annotations
+import json, math, sqlite3
+from pathlib import Path
+from .model import Entrant, FEATURE_NAMES, features, strength
+from .probability import plackett_luce_top3, softmax
+
+def _load(db):
+    keys = db.execute(
+        "SELECT r.race_date,r.venue_code,r.race_no FROM races r JOIN results x "
+        "ON x.race_date=r.race_date AND x.venue_code=r.venue_code AND x.race_no=r.race_no "
+        "ORDER BY r.race_date,r.venue_code,r.race_no").fetchall()
+    races = []
+    for d, vc, rno in keys:
+        ents = [Entrant(frame=r[0], reg_no=r[1], name=r[2], grade=r[3],
+                        national_win_rate=r[4], national_top2_rate=r[5],
+                        local_win_rate=r[6], motor_top2_rate=r[7], boat_top2_rate=r[8])
+                for r in db.execute(
+                    "SELECT frame,reg_no,name,grade,national_win_rate,national_top2_rate,"
+                    "local_win_rate,motor_top2_rate,boat_top2_rate FROM entrants "
+                    "WHERE race_date=? AND venue_code=? AND race_no=? ORDER BY frame",
+                    (d, vc, rno))]
+        fin = {r[0]: r[1] for r in db.execute(
+            "SELECT frame,position FROM finishes WHERE race_date=? AND venue_code=? AND race_no=?",
+            (d, vc, rno))}
+        order = [i for i, e in enumerate(ents) if fin.get(e.frame) in (1, 2, 3)]
+        order.sort(key=lambda i: fin[ents[i].frame])
+        if len(ents) == 6 and len(order) == 3:
+            pay = db.execute(
+                "SELECT combination,payout_yen FROM payouts WHERE race_date=? AND venue_code=? "
+                "AND race_no=? AND bet_type LIKE '%3連単%'", (d, vc, rno)).fetchone()
+            races.append((d, vc, ents, order, pay))
+    return races
+
+def _train(races, lr=0.3):
+    epochs = max(60, min(300, 400000 // max(len(races),1)))
+    dim = len(FEATURE_NAMES)
+    w = [0.0] * dim
+    # 非ゼロ特徴だけ保持して高速化（枠ダミー+数値5+場別1号艇）
+    X = [[[(j, v) for j, v in enumerate(features(e, vc)) if v] for e in ents]
+         for _, vc, ents, _, _ in races]
+    orders = [order for _, _, _, order, _ in races]
+    n = len(races)
+    for ep in range(epochs):
+        grad = [0.0] * dim
+        for xs, order in zip(X, orders):
+            s = [sum(w[j] * v for j, v in x) for x in xs]
+            remaining = list(range(len(xs)))
+            for idx in order:
+                m = max(s[i] for i in remaining)
+                ex = {i: math.exp(s[i] - m) for i in remaining}
+                tot = sum(ex.values())
+                for i in remaining:
+                    coef = (1.0 if i == idx else 0.0) - ex[i] / tot
+                    if coef:
+                        for j, v in xs[i]:
+                            grad[j] += coef * v
+                remaining.remove(idx)
+        step = lr / (1 + ep * 0.02)
+        for j in range(dim):
+            reg = 0.01 if j >= 11 else 0.001
+            w[j] += step * (grad[j] / n - reg * w[j])
+    return w
+
+def _evaluate(races, strength_fn):
+    hit = frame1 = 0; ll = 0.0; tri_stake = tri_pay = tri5_pay = 0
+    for d, vc, ents, order, pay in races:
+        s = [strength_fn(e, vc) for e in ents]
+        p = softmax(s)
+        top = max(range(len(ents)), key=lambda i: p[i])
+        hit += top == order[0]
+        f1 = next((i for i, e in enumerate(ents) if e.frame == 1), None)
+        frame1 += f1 == order[0]
+        ll += -math.log(max(p[order[0]], 1e-12))
+        if pay:
+            triples = sorted(plackett_luce_top3(s).items(), key=lambda kv: -kv[1])
+            combos = ["-".join(str(ents[i].frame) for i in c) for c, _ in triples]
+            tri_stake += 100
+            if combos[0] == pay[0]:
+                tri_pay += pay[1]
+            if pay[0] in combos[:5]:
+                tri5_pay += pay[1]
+    n = len(races)
+    return {"n": n, "hit": hit / n, "frame1": frame1 / n, "logloss": ll / n,
+            "roi1": tri_pay / tri_stake if tri_stake else 0,
+            "roi5": tri5_pay / (tri_stake * 5) if tri_stake else 0}
+
+def run_learn(db_path) -> str:
+    db = sqlite3.connect(db_path)
+    try:
+        races = _load(db)
+    except sqlite3.OperationalError:
+        return "学習: データがまだありません。"
+    if len(races) < 500:
+        return f"学習: レース数{len(races)}件では少なすぎます（最低500件、目安は1年分以上）。"
+    cut = int(len(races) * 0.8)
+    train, valid = races[:cut], races[cut:]
+    w = _train(train)
+    base = _evaluate(valid, lambda e, vc: strength(e))
+    learned = _evaluate(valid, lambda e, vc: sum(wi * fi for wi, fi in zip(w, features(e, vc))))
+    lines = [
+        f"学習: {len(train)}レースで学習し、後の{len(valid)}レース"
+        f"（{valid[0][0]}〜{valid[-1][0]}）で検証しました。",
+        f"  現行ベースライン: ◎的中率{base['hit']*100:.1f}% / Log Loss {base['logloss']:.4f} / "
+        f"3連単回収率 ◎1点{base['roi1']*100:.1f}%・上位5点{base['roi5']*100:.1f}%",
+        f"  学習モデル      : ◎的中率{learned['hit']*100:.1f}% / Log Loss {learned['logloss']:.4f} / "
+        f"3連単回収率 ◎1点{learned['roi1']*100:.1f}%・上位5点{learned['roi5']*100:.1f}%",
+        f"  参考 1号艇固定  : 的中率{base['frame1']*100:.1f}%",
+    ]
+    if learned["logloss"] < base["logloss"]:
+        out = Path(db_path).parent / "model_weights.json"
+        out.write_text(json.dumps({"weights": w, "features": FEATURE_NAMES,
+                                   "valid_logloss": learned["logloss"],
+                                   "base_logloss": base["logloss"]}, ensure_ascii=False))
+        lines.append("  → 学習モデルが検証で勝ったため保存しました。次回起動から画面の予測に使われます。")
+    else:
+        lines.append("  → 学習モデルは検証で勝てなかったため保存しません（現行のまま）。")
+    return "\n".join(lines)

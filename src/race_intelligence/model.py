@@ -43,9 +43,9 @@ def strength(e: Entrant) -> float:
     s += 0.10 * _z(e.boat_top2_rate, 35.0, 15.0)
     return s
 
-def predict(entrants: list[Entrant]) -> dict:
+def predict(entrants: list[Entrant], venue_code: int | None = None, use_learned: bool = True) -> dict:
     from .probability import place_probabilities, plackett_luce_top3
-    strengths = [strength(e) for e in entrants]
+    strengths = [(strength_v2(e, venue_code) if use_learned else strength(e)) for e in entrants]
     places = place_probabilities(strengths)
     triples = plackett_luce_top3(strengths)
     trifecta = sorted(
@@ -53,9 +53,45 @@ def predict(entrants: list[Entrant]) -> dict:
           "probability": p} for combo, p in triples.items()),
         key=lambda x: -x["probability"])
     return {
-        "model": "baseline-v0 (hand-weighted, uncalibrated)",
+        "model": "learned-v1 (time-split validated)" if (use_learned and learned_weights()) else "baseline-v0 (hand-weighted, uncalibrated)",
         "entrants": [{"frame": e.frame, "name": e.name, "grade": e.grade,
                       "strength": round(strengths[i], 4), **places[i]}
                      for i, e in enumerate(entrants)],
         "trifecta_top": trifecta[:20],
     }
+
+# --- 学習モデル用特徴量（learn.pyと共有） ---
+FEATURE_NAMES = (["frame2","frame3","frame4","frame5","frame6","grade",
+                  "nat_win","nat_top2","local_win","motor_top2","boat_top2"]
+                 + [f"venue{vc}_frame1" for vc in range(1,25)])
+
+def features(e: Entrant, venue_code: int | None = None) -> list[float]:
+    f = [1.0 if e.frame == k else 0.0 for k in (2,3,4,5,6)]
+    f.append(GRADE_SCORE.get(e.grade, 0.0))
+    f.append(_z(e.national_win_rate, 5.0, 1.5))
+    f.append(_z(e.national_top2_rate, 35.0, 15.0))
+    f.append(_z(e.local_win_rate, 5.0, 1.5))
+    f.append(_z(e.motor_top2_rate, 35.0, 15.0))
+    f.append(_z(e.boat_top2_rate, 35.0, 15.0))
+    f += [1.0 if (venue_code == vc and e.frame == 1) else 0.0 for vc in range(1,25)]
+    return f
+
+_weights_cache = None
+def learned_weights():
+    """data/model_weights.json があれば読む（検証で勝った場合のみ保存される）。"""
+    global _weights_cache
+    if _weights_cache is None:
+        import json
+        from pathlib import Path
+        p = Path(__file__).resolve().parents[2] / "data" / "model_weights.json"
+        try:
+            _weights_cache = json.loads(p.read_text())["weights"]
+        except Exception:
+            _weights_cache = []
+    return _weights_cache or None
+
+def strength_v2(e: Entrant, venue_code: int | None = None) -> float:
+    w = learned_weights()
+    if not w:
+        return strength(e)
+    return sum(wi * fi for wi, fi in zip(w, features(e, venue_code)))

@@ -71,7 +71,7 @@ def main(argv: list[str]) -> int:
                         "national_top2_rate,local_win_rate,motor_top2_rate,"
                         "boat_top2_rate FROM entrants WHERE race_date=? AND "
                         "venue_code=? AND race_no=? ORDER BY frame", (d, vc, rno))]
-            pred = predict(ents)
+            pred = predict(ents, vc)
             top = max(pred["entrants"], key=lambda x: x["p1"])
             tri = pred["trifecta_top"][0]
             print(f"{venue} {rno}R {deadline} {title} | 本命候補 "
@@ -113,6 +113,8 @@ def main(argv: list[str]) -> int:
     elif cmd == "backtest":
         from .backtest import run_backtest
         print(run_backtest(DB))
+        from .learn import run_learn
+        print(run_learn(DB))
     elif cmd == "ev":
         prob, odds = float(args[0]), float(args[1])
         stake = int(args[2]) if len(args) > 2 else 100

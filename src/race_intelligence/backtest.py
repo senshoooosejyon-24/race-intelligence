@@ -80,7 +80,7 @@ def run_backtest(db_path) -> str:
         winner = next((f for f, pos in fin.items() if pos == 1), None)
         if winner is None or len(ents) < 3:
             continue
-        pred = predict(ents)
+        pred = predict(ents, vc, use_learned=False)
         n += 1
         top = max(pred["entrants"], key=lambda x: x["p1"])
         top1_hit += top["frame"] == winner

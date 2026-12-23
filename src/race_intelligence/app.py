@@ -104,7 +104,7 @@ def races_payload(day: str) -> dict:
                     "national_top2_rate,local_win_rate,motor_top2_rate,"
                     "boat_top2_rate FROM entrants WHERE race_date=? AND "
                     "venue_code=? AND race_no=? ORDER BY frame", (day, vc, rno))]
-        pred = predict(ents)
+        pred = predict(ents, vc)
         out.append({"venue": venue, "race_no": rno, "title": title,
                     "deadline": deadline, **pred})
     return {"date": day, "version": __version__, "races": out}
