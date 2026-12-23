@@ -1,0 +1,2 @@
+# Core: Python 3.11+ standard library + this one free OSS package (LZH extraction)
+lhafile>=0.2

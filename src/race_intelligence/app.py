@@ -1,0 +1,153 @@
+"""Local web UI (stdlib only). Run: python -m race_intelligence.app
+Then open http://127.0.0.1:8765 on Mac / phone on same Wi-Fi (use --host 0.0.0.0).
+Personal use; no voting automation."""
+from __future__ import annotations
+import argparse, json
+from datetime import date
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse, parse_qs
+
+from . import __version__, boat
+from .ev import evaluate
+from .model import Entrant, predict
+
+ROOT = Path(__file__).resolve().parents[2]
+DB = ROOT / "data" / "race.db"
+
+PAGE = """<!doctype html><html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RACE INTELLIGENCE</title><style>
+:root{--bg:#06231a;--card:#0b3527;--gold:#c9a227;--ink:#f5f1e6;--mut:#a9b8ae}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);
+font-family:-apple-system,"Hiragino Sans",sans-serif}
+header{padding:20px 16px 8px}h1{margin:0;font-size:22px;letter-spacing:.12em}
+h1 span{color:var(--gold)}.sub{color:var(--mut);font-size:13px;margin-top:4px}
+main{padding:12px 16px 40px;max-width:880px;margin:auto}
+.card{background:var(--card);border:1px solid #17503c;border-radius:14px;
+padding:14px;margin:10px 0}.gold{color:var(--gold);font-weight:700}
+.row{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+small{color:var(--mut)}input,button{font-size:16px;padding:10px;border-radius:10px}
+input{width:31%;background:#04231a;color:var(--ink);border:1px solid #17503c}
+button{background:var(--gold);border:0;font-weight:700;width:100%;margin-top:8px}
+.bar{height:8px;background:#04231a;border-radius:4px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--gold)}
+.chips{position:sticky;top:0;background:var(--bg);padding:10px 0;z-index:5;
+display:flex;gap:8px;overflow-x:auto;-webkit-overflow-scrolling:touch}
+.chip{flex:0 0 auto;width:auto;margin:0;padding:9px 14px;border-radius:999px;
+background:#0b3527;color:var(--ink);border:1px solid #17503c;font-size:15px}
+.chip small{color:var(--mut);font-weight:400}
+.chip.on{background:var(--gold);color:#06231a;border-color:var(--gold)}
+.chip.on small{color:#3d3410}
+.venuehead{font-size:18px;margin:18px 2px 2px}.top{color:var(--gold);font-weight:700}
+</style></head><body>
+<header><h1>RACE <span>INTELLIGENCE</span></h1>
+<div class="sub" id="statusLine">読み込み中…</div></header>
+<main>
+<nav class="chips" id="venues"></nav>
+<section id="races"></section>
+<section class="card"><div class="gold">期待値チェック</div>
+<p><small>的中確率(%)・オッズ(倍)・投票額(円)を入れて計算。◎本命 ○対抗 ▲穴 ☆大穴 ―見送り</small></p>
+<input id="p" type="number" step="0.1" placeholder="確率%">
+<input id="o" type="number" step="0.1" placeholder="オッズ">
+<input id="s" type="number" step="100" value="1000">
+<button onclick="calc()">計算する</button><p id="ev"></p></section>
+<p><small>予測は未校正のベースラインv0です。確率の精度検証（Brier/log loss）が済むまで
+表示確率を鵜呑みにしないでください。投票の自動実行は行いません。</small></p>
+</main><script>
+async function calc(){const r=await fetch(`/api/ev?p=${p.value/100}&odds=${o.value}&stake=${s.value}`);
+const d=await r.json();ev.textContent=d.error||`${d.category} 期待回収率 ${(d.expected_roi*100).toFixed(1)}% / 期待損益 ${Math.round(d.expected_profit)}円 / 的中時 ${Math.round(d.payout_if_hit).toLocaleString()}円`;}
+let ALL=[],SEL='全場';
+function card(r){const top=r.entrants.reduce((a,e)=>e.p1>a.p1?e:a,r.entrants[0]);
+return `<div class="card">
+<div class="row"><b>${r.venue} ${r.race_no}R</b><span class="gold">締切 ${r.deadline||'-'}</span></div>
+<small>${(r.title||'').replace(/Ｈ１８００ｍ/g,'1800m')}</small>
+${r.entrants.map(e=>`<div class="row"><span class="${e===top?'top':''}">${e===top?'◎ ':''}${e.frame}号艇 ${e.name} <small>${e.grade}</small></span>
+<span>1着 ${(e.p1*100).toFixed(1)}%</span></div><div class="bar"><i style="width:${e.p1*100}%"></i></div>`).join('')}
+<p><small>3連単最上位: ${r.trifecta_top[0].combination}（${(r.trifecta_top[0].probability*100).toFixed(2)}%）</small></p>
+</div>`;}
+function render(){
+ const names=[...new Set(ALL.map(r=>r.venue))];
+ venues.innerHTML=['全場',...names].map(n=>{
+   const rs=n==='全場'?ALL:ALL.filter(r=>r.venue===n);
+   const first=rs.map(r=>r.deadline).filter(Boolean).sort()[0]||'';
+   return `<button class="chip ${SEL===n?'on':''}" onclick="SEL='${n}';render()">${n} <small>${rs.length}R ${first}〜</small></button>`;}).join('');
+ const list=(SEL==='全場'?ALL:ALL.filter(r=>r.venue===SEL))
+   .slice().sort((a,b)=>(a.deadline||'99').localeCompare(b.deadline||'99'));
+ if(SEL==='全場'){
+   races.innerHTML=names.map(n=>`<div class="venuehead gold">${n}</div>`+
+     list.filter(r=>r.venue===n).map(card).join('')).join('');
+ }else{
+   races.innerHTML=`<div class="venuehead gold">${SEL}（${list.length}レース）</div>`+list.map(card).join('');
+ }
+ window.scrollTo({top:0});
+}
+(async()=>{const d=await (await fetch('/api/races')).json();ALL=d.races;
+statusLine.textContent=d.date+' のレース: '+d.races.length+'件 / '+
+ [...new Set(d.races.map(r=>r.venue))].length+'場 / 版 '+d.version;
+if(!ALL.length){races.innerHTML='<div class="card">まだレースデータが入っていません。黒い画面（ターミナル）の表示を写真で送ってください。原因をこちらで特定します。</div>';return;}
+render();})();
+</script></body></html>"""
+
+def races_payload(day: str) -> dict:
+    db = boat.init_db(DB)
+    out = []
+    for vc, venue, rno, title, deadline in db.execute(
+            "SELECT venue_code,venue,race_no,title,deadline FROM races "
+            "WHERE race_date=? ORDER BY venue_code,race_no", (day,)):
+        ents = [Entrant(frame=r[0], reg_no=r[1], name=r[2], grade=r[3],
+                        national_win_rate=r[4], national_top2_rate=r[5],
+                        local_win_rate=r[6], motor_top2_rate=r[7],
+                        boat_top2_rate=r[8])
+                for r in db.execute(
+                    "SELECT frame,reg_no,name,grade,national_win_rate,"
+                    "national_top2_rate,local_win_rate,motor_top2_rate,"
+                    "boat_top2_rate FROM entrants WHERE race_date=? AND "
+                    "venue_code=? AND race_no=? ORDER BY frame", (day, vc, rno))]
+        pred = predict(ents)
+        out.append({"venue": venue, "race_no": rno, "title": title,
+                    "deadline": deadline, **pred})
+    return {"date": day, "version": __version__, "races": out}
+
+class Handler(BaseHTTPRequestHandler):
+    def _send(self, body: bytes, ctype: str) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers(); self.wfile.write(body)
+
+    def do_GET(self) -> None:  # noqa: N802
+        u = urlparse(self.path); q = parse_qs(u.query)
+        if u.path == "/":
+            self._send(PAGE.encode(), "text/html; charset=utf-8")
+        elif u.path == "/api/health":
+            self._send(json.dumps({"ok": True, "version": __version__}).encode(),
+                       "application/json")
+        elif u.path == "/api/races":
+            day = q.get("date", [str(date.today())])[0]
+            self._send(json.dumps(races_payload(day), ensure_ascii=False).encode(),
+                       "application/json; charset=utf-8")
+        elif u.path == "/api/ev":
+            try:
+                ev = evaluate(float(q["p"][0]), float(q["odds"][0]),
+                              int(q.get("stake", ["100"])[0]))
+                body = json.dumps(ev.__dict__, ensure_ascii=False)
+            except Exception as e:  # noqa: BLE001
+                body = json.dumps({"error": str(e)}, ensure_ascii=False)
+            self._send(body.encode(), "application/json; charset=utf-8")
+        else:
+            self.send_response(404); self.end_headers()
+
+    def log_message(self, *a) -> None:
+        pass
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8765)
+    a = ap.parse_args()
+    print(f"RACE INTELLIGENCE: http://{a.host}:{a.port}")
+    ThreadingHTTPServer((a.host, a.port), Handler).serve_forever()
+
+if __name__ == "__main__":
+    main()
