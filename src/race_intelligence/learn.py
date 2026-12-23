@@ -90,6 +90,28 @@ def _evaluate(races, strength_fn):
             "roi1": tri_pay / tri_stake if tri_stake else 0,
             "roi5": tri5_pay / (tri_stake * 5) if tri_stake else 0}
 
+
+def _segments(races, w):
+    """見送り条件の材料: ◎の確率帯ごとに3連単◎1点の回収率を見る。"""
+    bands = [(0.3,0.4),(0.4,0.5),(0.5,0.6),(0.6,0.7),(0.7,1.01)]
+    agg = {b:[0,0,0] for b in bands}  # races, hits, payout
+    for d, vc, ents, order, pay in races:
+        if not pay: continue
+        s=[sum(wi*fi for wi,fi in zip(w,features(e,vc))) for e in ents]
+        triples=sorted(plackett_luce_top3(s).items(), key=lambda kv:-kv[1])
+        combo="-".join(str(ents[i].frame) for i in triples[0][0])
+        p1=max(softmax(s))
+        for b in bands:
+            if b[0] <= p1 < b[1]:
+                agg[b][0]+=1
+                if combo==pay[0]:
+                    agg[b][1]+=1; agg[b][2]+=pay[1]
+    lines=["  ◎確率帯ごとの3連単◎1点回収率（見送り条件の材料）:"]
+    for (lo,hi),(n,hit,payout) in agg.items():
+        if n:
+            lines.append(f"    {int(lo*100)}〜{int(min(hi,1)*100)}%: {n}レース 的中{hit}回 回収率{payout/(n*100)*100:.1f}%")
+    return lines
+
 def run_learn(db_path) -> str:
     db = sqlite3.connect(db_path)
     try:
@@ -112,6 +134,7 @@ def run_learn(db_path) -> str:
         f"3連単回収率 ◎1点{learned['roi1']*100:.1f}%・上位5点{learned['roi5']*100:.1f}%",
         f"  参考 1号艇固定  : 的中率{base['frame1']*100:.1f}%",
     ]
+    lines += _segments(valid, w)
     if learned["logloss"] < base["logloss"]:
         out = Path(db_path).parent / "model_weights.json"
         out.write_text(json.dumps({"weights": w, "features": FEATURE_NAMES,
