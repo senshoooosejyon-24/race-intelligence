@@ -143,10 +143,17 @@ class Handler(BaseHTTPRequestHandler):
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=8765)
     a = ap.parse_args()
-    print(f"RACE INTELLIGENCE: http://{a.host}:{a.port}")
+    print(f"RACE INTELLIGENCE: http://127.0.0.1:{a.port}  (Mac)")
+    try:
+        import socket
+        s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.connect(("8.8.8.8",80))
+        print(f"iPhone（同じWi-Fi）: http://{s.getsockname()[0]}:{a.port}")
+        s.close()
+    except OSError:
+        pass
     ThreadingHTTPServer((a.host, a.port), Handler).serve_forever()
 
 if __name__ == "__main__":
