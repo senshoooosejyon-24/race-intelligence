@@ -10,7 +10,7 @@ from urllib.parse import urlparse, parse_qs
 
 from . import __version__, boat
 from .ev import evaluate
-from .model import Entrant, predict
+from .model import Entrant, predict, extra_features
 
 ROOT = Path(__file__).resolve().parents[2]
 DB = ROOT / "data" / "race.db"
@@ -91,6 +91,22 @@ render();})();
 
 def races_payload(day: str) -> dict:
     db = boat.init_db(DB)
+    stats, fstats = {}, {}
+    try:
+        for reg, starts, wins, top2 in db.execute(
+                "SELECT e.reg_no, COUNT(*), SUM(f.position=1), SUM(f.position<=2) "
+                "FROM entrants e JOIN finishes f ON f.race_date=e.race_date "
+                "AND f.venue_code=e.venue_code AND f.race_no=e.race_no AND f.frame=e.frame "
+                "WHERE f.position IS NOT NULL GROUP BY e.reg_no"):
+            stats[reg] = [starts, wins or 0, top2 or 0]
+        for reg, frame, starts, wins in db.execute(
+                "SELECT e.reg_no, e.frame, COUNT(*), SUM(f.position=1) "
+                "FROM entrants e JOIN finishes f ON f.race_date=e.race_date "
+                "AND f.venue_code=e.venue_code AND f.race_no=e.race_no AND f.frame=e.frame "
+                "WHERE f.position IS NOT NULL GROUP BY e.reg_no, e.frame"):
+            fstats[(reg, frame)] = [starts, wins or 0]
+    except Exception:
+        pass
     out = []
     for vc, venue, rno, title, deadline in db.execute(
             "SELECT venue_code,venue,race_no,title,deadline FROM races "
@@ -104,7 +120,7 @@ def races_payload(day: str) -> dict:
                     "national_top2_rate,local_win_rate,motor_top2_rate,"
                     "boat_top2_rate FROM entrants WHERE race_date=? AND "
                     "venue_code=? AND race_no=? ORDER BY frame", (day, vc, rno))]
-        pred = predict(ents, vc)
+        pred = predict(ents, vc, extra=extra_features(ents, stats, fstats))
         out.append({"venue": venue, "race_no": rno, "title": title,
                     "deadline": deadline, **pred})
     return {"date": day, "version": __version__, "races": out}

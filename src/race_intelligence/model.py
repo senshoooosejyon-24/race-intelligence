@@ -43,9 +43,14 @@ def strength(e: Entrant) -> float:
     s += 0.10 * _z(e.boat_top2_rate, 35.0, 15.0)
     return s
 
-def predict(entrants: list[Entrant], venue_code: int | None = None, use_learned: bool = True) -> dict:
+def predict(entrants: list[Entrant], venue_code: int | None = None, use_learned: bool = True, extra: list | None = None) -> dict:
     from .probability import place_probabilities, plackett_luce_top3
-    strengths = [(strength_v2(e, venue_code) if use_learned else strength(e)) for e in entrants]
+    w2 = learned_weights_v2() if (use_learned and extra) else None
+    if w2:
+        strengths = [sum(wi*fi for wi, fi in zip(w2, features(e, venue_code)+list(ex)))
+                     for e, ex in zip(entrants, extra)]
+    else:
+        strengths = [(strength_v2(e, venue_code) if use_learned else strength(e)) for e in entrants]
     places = place_probabilities(strengths)
     triples = plackett_luce_top3(strengths)
     trifecta = sorted(
@@ -53,7 +58,7 @@ def predict(entrants: list[Entrant], venue_code: int | None = None, use_learned:
           "probability": p} for combo, p in triples.items()),
         key=lambda x: -x["probability"])
     return {
-        "model": "learned-v1 (time-split validated)" if (use_learned and learned_weights()) else "baseline-v0 (hand-weighted, uncalibrated)",
+        "model": "learned-v2 (form+exhibition, time-split validated)" if w2 else ("learned-v1 (time-split validated)" if (use_learned and learned_weights()) else "baseline-v0 (hand-weighted, uncalibrated)"),
         "entrants": [{"frame": e.frame, "name": e.name, "grade": e.grade,
                       "strength": round(strengths[i], 4), **places[i]}
                      for i, e in enumerate(entrants)],
@@ -95,3 +100,35 @@ def strength_v2(e: Entrant, venue_code: int | None = None) -> float:
     if not w:
         return strength(e)
     return sum(wi * fi for wi, fi in zip(w, features(e, venue_code)))
+
+
+_v2_cache = None
+def learned_weights_v2():
+    global _v2_cache
+    if _v2_cache is None:
+        import json
+        from pathlib import Path
+        p = Path(__file__).resolve().parents[2] / "data" / "model_weights_v2.json"
+        try:
+            _v2_cache = json.loads(p.read_text())["weights"]
+        except Exception:
+            _v2_cache = []
+    return _v2_cache or None
+
+def extra_features(entrants, stats, fstats, exhibition=None, wind_m=0, wave_cm=0):
+    """learn.pyのextraと同じ定義。stats: reg_no->[starts,wins,top2]"""
+    times = exhibition or [None]*len(entrants)
+    ok = [x for x in times if x]
+    mean = sum(ok)/len(ok) if ok else 0
+    out = []
+    for e, x in zip(entrants, times):
+        st = stats.get(e.reg_no, [0,0,0]); fst = fstats.get((e.reg_no, e.frame), [0,0])
+        out.append([
+            (st[1]+3)/(st[0]+18)-1/6,
+            (st[2]+9)/(st[0]+18)-1/3,
+            (fst[1]+2)/(fst[0]+12)-1/6,
+            (mean-x)/0.1 if x and mean else 0.0,
+            (wind_m or 0)/5.0 if e.frame == 1 else 0.0,
+            (wave_cm or 0)/10.0 if e.frame == 1 else 0.0,
+        ])
+    return out

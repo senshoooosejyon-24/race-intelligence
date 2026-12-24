@@ -180,7 +180,23 @@ def run_learn(db_path) -> str:
     h2,l2,r21,r25=_eval2(valid,w2)
     lines.append(f"  学習v2（選手過去成績・展示・風波追加）: ◎的中率{h2*100:.1f}% / Log Loss {l2:.4f} / "
                  f"3連単回収率 ◎1点{r21*100:.1f}%・上位5点{r25*100:.1f}%")
-    lines.append("  ※展示タイムは直前情報で分かる値。画面への組み込みはv2が勝った場合に次段階で行います。")
+    # 展示なし版（画面で展示未入力のときの実力）
+    def _eval2_mask(races, w):
+        hit=0; ll=0.0
+        for d,vc,ents,order,pay,extra in races:
+            s=[]
+            for e,ex in zip(ents,extra):
+                ex2=list(ex); ex2[3]=0.0
+                s.append(sum(wi*fi for wi,fi in zip(w, features(e,vc)+ex2)))
+            p=softmax(s); hit+=max(range(6),key=lambda i:p[i])==order[0]
+            ll+=-math.log(max(p[order[0]],1e-12))
+        return hit/len(races), ll/len(races)
+    hm,lm=_eval2_mask(valid,w2)
+    lines.append(f"  学習v2・展示なし: ◎的中率{hm*100:.1f}% / Log Loss {lm:.4f}")
+    if l2 < learned["logloss"]:
+        out = Path(db_path).parent / "model_weights_v2.json"
+        out.write_text(json.dumps({"weights": w2, "valid_logloss": l2}, ensure_ascii=False))
+        lines.append("  → v2が勝ったため保存しました。画面の予測は選手過去成績込みのv2になります（展示入力は次段階）。")
     if learned["logloss"] < base["logloss"]:
         out = Path(db_path).parent / "model_weights.json"
         out.write_text(json.dumps({"weights": w, "features": FEATURE_NAMES,
