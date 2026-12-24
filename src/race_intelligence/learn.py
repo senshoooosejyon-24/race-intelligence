@@ -16,7 +16,7 @@ def _load(db):
         "ON x.race_date=r.race_date AND x.venue_code=r.venue_code AND x.race_no=r.race_no "
         "ORDER BY r.race_date,r.venue_code,r.race_no").fetchall()
     races = []
-    stats, fstats = {}, {}
+    stats, fstats, recent, vfstats = {}, {}, {}, {}
     for d, vc, rno in keys:
         ents = [Entrant(frame=r[0], reg_no=r[1], name=r[2], grade=r[3],
                         national_win_rate=r[4], national_top2_rate=r[5],
@@ -43,6 +43,7 @@ def _load(db):
             times=[exh.get(e.frame) for e in ents]
             ok=[x for x in times if x]
             mean=sum(ok)/len(ok) if ok else 0
+            ranked=sorted([x for x in times if x])
             extra=[]
             for e,x in zip(ents,times):
                 st=stats.get(e.reg_no,[0,0,0]); fst=fstats.get((e.reg_no,e.frame),[0,0])
@@ -53,6 +54,12 @@ def _load(db):
                     (mean-x)/0.1 if x and mean else 0.0,  # 展示タイム（速いほど+）
                     (wx[0] or 0)/5.0 if e.frame==1 else 0.0,   # 風×1号艇
                     (wx[1] or 0)/10.0 if e.frame==1 else 0.0,  # 波×1号艇
+                    (3.5-(ranked.index(x)+1))/2.5 if x else 0.0,  # 展示順位
+                    -(x-ranked[0])/0.1 if x and ranked else 0.0,   # 最速展示との差
+                    ((mean-x)/0.1 if x and mean else 0.0) if e.frame==1 else 0.0,  # 展示×1号艇
+                    (recent.get(e.reg_no,[0.0,0.0])[0]+1)/(recent.get(e.reg_no,[0.0,0.0])[1]+6)-1/6,  # 直近の調子（減衰）
+                    (lambda s:(s[1]+10)/(s[0]+60)-1/6)(vfstats.get((vc,e.frame),[0,0])),  # 場×枠の過去勝率
+                    (1.0 if e.grade=="A1" else 0.0) if e.frame==1 else 0.0,  # A1×1号艇
                 ])
             races.append((d, vc, ents, order, pay, extra))
             for e in ents:
@@ -60,6 +67,8 @@ def _load(db):
                 if pos:
                     st=stats.setdefault(e.reg_no,[0,0,0]); st[0]+=1; st[1]+=pos==1; st[2]+=pos<=2
                     fst=fstats.setdefault((e.reg_no,e.frame),[0,0]); fst[0]+=1; fst[1]+=pos==1
+                    rc=recent.setdefault(e.reg_no,[0.0,0.0]); rc[0]=rc[0]*0.95+(pos==1); rc[1]=rc[1]*0.95+1
+                    vf=vfstats.setdefault((vc,e.frame),[0,0]); vf[0]+=1; vf[1]+=pos==1
     return races
 
 def _train(races, lr=0.3, extra_dim=0):
@@ -193,6 +202,14 @@ def run_learn(db_path) -> str:
         return hit/len(races), ll/len(races)
     hm,lm=_eval2_mask(valid,w2)
     lines.append(f"  学習v2・展示なし: ◎的中率{hm*100:.1f}% / Log Loss {lm:.4f}")
+    w3 = _train(train, extra_dim=12)
+    h3,l3,r31,r35=_eval2(valid,w3)
+    lines.append(f"  学習v3（展示順位・直近調子・場×枠追加）: ◎的中率{h3*100:.1f}% / Log Loss {l3:.4f} / "
+                 f"3連単回収率 ◎1点{r31*100:.1f}%・上位5点{r35*100:.1f}%")
+    if l3 < l2:
+        out3 = Path(db_path).parent / "model_weights_v3.json"
+        out3.write_text(json.dumps({"weights": w3, "valid_logloss": l3}, ensure_ascii=False))
+        lines.append("  → v3がv2に勝ったため保存しました。")
     if l2 < learned["logloss"]:
         out = Path(db_path).parent / "model_weights_v2.json"
         out.write_text(json.dumps({"weights": w2, "valid_logloss": l2}, ensure_ascii=False))
