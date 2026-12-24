@@ -64,8 +64,22 @@ return `<div class="card">
 <small>${(r.title||'').replace(/Ｈ１８００ｍ/g,'1800m')}</small>
 ${r.entrants.map(e=>`<div class="row"><span class="${e===top?'top':''}">${e===top?'◎ ':''}${e.frame}号艇 ${e.name} <small>${e.grade}</small></span>
 <span>1着 ${(e.p1*100).toFixed(1)}%</span></div><div class="bar"><i style="width:${e.p1*100}%"></i></div>`).join('')}
-<p><small>3連単最上位: ${r.trifecta_top[0].combination}（${(r.trifecta_top[0].probability*100).toFixed(2)}%）</small></p>
+<p><small>3連単上位: ${r.trifecta_top.slice(0,5).map(t=>t.combination+' '+(t.probability*100).toFixed(2)+'%').join(' / ')}</small></p>
+<div class="row">${r.entrants.map(e=>`<input id="exh-${r.venue_code}-${r.race_no}-${e.frame}" type="number" step="0.01" placeholder="${e.frame}号艇 展示" style="width:31%">`).join('')}</div>
+<div class="row"><input id="wind-${r.venue_code}-${r.race_no}" type="number" step="1" placeholder="風 m" style="width:31%">
+<input id="wave-${r.venue_code}-${r.race_no}" type="number" step="1" placeholder="波 cm" style="width:31%"></div>
+<button onclick="upd(${r.venue_code},${r.race_no})">展示を入れて予測を更新</button>
 </div>`;}
+async function upd(vc,rno){
+ const exh=[1,2,3,4,5,6].map(f=>document.getElementById(`exh-${vc}-${rno}-${f}`).value).join(',');
+ const wind=document.getElementById(`wind-${vc}-${rno}`).value||0;
+ const wave=document.getElementById(`wave-${vc}-${rno}`).value||0;
+ const d=await (await fetch(`/api/predict?vc=${vc}&rno=${rno}&exh=${exh}&wind=${wind}&wave=${wave}`)).json();
+ if(d.error){alert(d.error);return;}
+ const r=ALL.find(x=>x.venue_code===vc&&x.race_no===rno);
+ r.entrants=d.entrants; r.trifecta_top=d.trifecta_top; r.model=d.model;
+ const y=window.scrollY; render(); window.scrollTo(0,y);
+}
 function render(){
  const names=[...new Set(ALL.map(r=>r.venue))];
  venues.innerHTML=['全場',...names].map(n=>{
@@ -89,24 +103,30 @@ if(!ALL.length){races.innerHTML='<div class="card">まだレースデータが�
 render();})();
 </script></body></html>"""
 
-def races_payload(day: str) -> dict:
-    db = boat.init_db(DB)
-    stats, fstats = {}, {}
+_STATS = None
+def load_stats(db):
+    global _STATS
+    if _STATS is not None:
+        return _STATS
+    stats, fstats, recent, vfstats = {}, {}, {}, {}
     try:
-        for reg, starts, wins, top2 in db.execute(
-                "SELECT e.reg_no, COUNT(*), SUM(f.position=1), SUM(f.position<=2) "
-                "FROM entrants e JOIN finishes f ON f.race_date=e.race_date "
-                "AND f.venue_code=e.venue_code AND f.race_no=e.race_no AND f.frame=e.frame "
-                "WHERE f.position IS NOT NULL GROUP BY e.reg_no"):
-            stats[reg] = [starts, wins or 0, top2 or 0]
-        for reg, frame, starts, wins in db.execute(
-                "SELECT e.reg_no, e.frame, COUNT(*), SUM(f.position=1) "
-                "FROM entrants e JOIN finishes f ON f.race_date=e.race_date "
-                "AND f.venue_code=e.venue_code AND f.race_no=e.race_no AND f.frame=e.frame "
-                "WHERE f.position IS NOT NULL GROUP BY e.reg_no, e.frame"):
-            fstats[(reg, frame)] = [starts, wins or 0]
+        for reg, vc, frame, pos in db.execute(
+                "SELECT e.reg_no, e.venue_code, e.frame, f.position FROM entrants e "
+                "JOIN finishes f ON f.race_date=e.race_date AND f.venue_code=e.venue_code "
+                "AND f.race_no=e.race_no AND f.frame=e.frame WHERE f.position IS NOT NULL "
+                "ORDER BY e.race_date, e.venue_code, e.race_no"):
+            st = stats.setdefault(reg, [0,0,0]); st[0]+=1; st[1]+=pos==1; st[2]+=pos<=2
+            fs = fstats.setdefault((reg,frame), [0,0]); fs[0]+=1; fs[1]+=pos==1
+            rc = recent.setdefault(reg, [0.0,0.0]); rc[0]=rc[0]*0.95+(pos==1); rc[1]=rc[1]*0.95+1
+            vf = vfstats.setdefault((vc,frame), [0,0]); vf[0]+=1; vf[1]+=pos==1
     except Exception:
         pass
+    _STATS = (stats, fstats, recent, vfstats)
+    return _STATS
+
+def races_payload(day: str) -> dict:
+    db = boat.init_db(DB)
+    stats, fstats, recent, vfstats = load_stats(db)
     out = []
     for vc, venue, rno, title, deadline in db.execute(
             "SELECT venue_code,venue,race_no,title,deadline FROM races "
@@ -120,8 +140,8 @@ def races_payload(day: str) -> dict:
                     "national_top2_rate,local_win_rate,motor_top2_rate,"
                     "boat_top2_rate FROM entrants WHERE race_date=? AND "
                     "venue_code=? AND race_no=? ORDER BY frame", (day, vc, rno))]
-        pred = predict(ents, vc, extra=extra_features(ents, stats, fstats))
-        out.append({"venue": venue, "race_no": rno, "title": title,
+        pred = predict(ents, vc, extra=extra_features(ents, stats, fstats, recent=recent, vfstats=vfstats, venue_code=vc))
+        out.append({"venue": venue, "venue_code": vc, "race_no": rno, "title": title,
                     "deadline": deadline, **pred})
     return {"date": day, "version": __version__, "races": out}
 
@@ -143,6 +163,29 @@ class Handler(BaseHTTPRequestHandler):
             day = q.get("date", [str(date.today())])[0]
             self._send(json.dumps(races_payload(day), ensure_ascii=False).encode(),
                        "application/json; charset=utf-8")
+        elif u.path == "/api/predict":
+            try:
+                day = q.get("date", [str(date.today())])[0]
+                vc = int(q["vc"][0]); rno = int(q["rno"][0])
+                exh = [float(x) if x else None for x in q.get("exh", [""])[0].split(",")]
+                wind = float(q.get("wind", ["0"])[0] or 0); wave = float(q.get("wave", ["0"])[0] or 0)
+                db = boat.init_db(DB)
+                stats, fstats, recent, vfstats = load_stats(db)
+                ents = [Entrant(frame=r[0], reg_no=r[1], name=r[2], grade=r[3],
+                                national_win_rate=r[4], national_top2_rate=r[5],
+                                local_win_rate=r[6], motor_top2_rate=r[7], boat_top2_rate=r[8])
+                        for r in db.execute(
+                            "SELECT frame,reg_no,name,grade,national_win_rate,national_top2_rate,"
+                            "local_win_rate,motor_top2_rate,boat_top2_rate FROM entrants "
+                            "WHERE race_date=? AND venue_code=? AND race_no=? ORDER BY frame",
+                            (day, vc, rno))]
+                pred = predict(ents, vc, extra=extra_features(
+                    ents, stats, fstats, exhibition=exh, wind_m=wind, wave_cm=wave,
+                    recent=recent, vfstats=vfstats, venue_code=vc))
+                body = json.dumps(pred, ensure_ascii=False)
+            except Exception as e:
+                body = json.dumps({"error": str(e)}, ensure_ascii=False)
+            self._send(body.encode(), "application/json; charset=utf-8")
         elif u.path == "/api/ev":
             try:
                 ev = evaluate(float(q["p"][0]), float(q["odds"][0]),

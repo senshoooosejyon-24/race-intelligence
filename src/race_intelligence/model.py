@@ -45,7 +45,11 @@ def strength(e: Entrant) -> float:
 
 def predict(entrants: list[Entrant], venue_code: int | None = None, use_learned: bool = True, extra: list | None = None) -> dict:
     from .probability import place_probabilities, plackett_luce_top3
-    w2 = learned_weights_v2() if (use_learned and extra) else None
+    w2 = None
+    if use_learned and extra and len(extra[0]) >= 12:
+        w2 = learned_weights_v3()
+    if not w2 and use_learned and extra:
+        w2 = learned_weights_v2()
     if w2:
         strengths = [sum(wi*fi for wi, fi in zip(w2, features(e, venue_code)+list(ex)))
                      for e, ex in zip(entrants, extra)]
@@ -58,7 +62,7 @@ def predict(entrants: list[Entrant], venue_code: int | None = None, use_learned:
           "probability": p} for combo, p in triples.items()),
         key=lambda x: -x["probability"])
     return {
-        "model": "learned-v2 (form+exhibition, time-split validated)" if w2 else ("learned-v1 (time-split validated)" if (use_learned and learned_weights()) else "baseline-v0 (hand-weighted, uncalibrated)"),
+        "model": "learned-v3 (exhibition+form, time-split validated)" if w2 else ("learned-v1 (time-split validated)" if (use_learned and learned_weights()) else "baseline-v0 (hand-weighted, uncalibrated)"),
         "entrants": [{"frame": e.frame, "name": e.name, "grade": e.grade,
                       "strength": round(strengths[i], 4), **places[i]}
                      for i, e in enumerate(entrants)],
@@ -115,11 +119,13 @@ def learned_weights_v2():
             _v2_cache = []
     return _v2_cache or None
 
-def extra_features(entrants, stats, fstats, exhibition=None, wind_m=0, wave_cm=0):
+def extra_features(entrants, stats, fstats, exhibition=None, wind_m=0, wave_cm=0, recent=None, vfstats=None, venue_code=None):
     """learn.pyのextraと同じ定義。stats: reg_no->[starts,wins,top2]"""
     times = exhibition or [None]*len(entrants)
     ok = [x for x in times if x]
     mean = sum(ok)/len(ok) if ok else 0
+    recent = recent or {}; vfstats = vfstats or {}
+    ranked = sorted(ok)
     out = []
     for e, x in zip(entrants, times):
         st = stats.get(e.reg_no, [0,0,0]); fst = fstats.get((e.reg_no, e.frame), [0,0])
@@ -130,5 +136,25 @@ def extra_features(entrants, stats, fstats, exhibition=None, wind_m=0, wave_cm=0
             (mean-x)/0.1 if x and mean else 0.0,
             (wind_m or 0)/5.0 if e.frame == 1 else 0.0,
             (wave_cm or 0)/10.0 if e.frame == 1 else 0.0,
+            (3.5-(ranked.index(x)+1))/2.5 if x else 0.0,
+            -(x-ranked[0])/0.1 if x and ranked else 0.0,
+            ((mean-x)/0.1 if x and mean else 0.0) if e.frame == 1 else 0.0,
+            (recent.get(e.reg_no,[0.0,0.0])[0]+1)/(recent.get(e.reg_no,[0.0,0.0])[1]+6)-1/6,
+            (lambda s:(s[1]+10)/(s[0]+60)-1/6)(vfstats.get((venue_code,e.frame),[0,0])),
+            (1.0 if e.grade=="A1" else 0.0) if e.frame == 1 else 0.0,
         ])
     return out
+
+
+_v3_cache = None
+def learned_weights_v3():
+    global _v3_cache
+    if _v3_cache is None:
+        import json
+        from pathlib import Path
+        p = Path(__file__).resolve().parents[2] / "data" / "model_weights_v3.json"
+        try:
+            _v3_cache = json.loads(p.read_text())["weights"]
+        except Exception:
+            _v3_cache = []
+    return _v3_cache or None
