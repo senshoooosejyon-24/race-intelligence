@@ -190,12 +190,14 @@ def run_learn(db_path) -> str:
     lines.append(f"  学習v2（選手過去成績・展示・風波追加）: ◎的中率{h2*100:.1f}% / Log Loss {l2:.4f} / "
                  f"3連単回収率 ◎1点{r21*100:.1f}%・上位5点{r25*100:.1f}%")
     # 展示なし版（画面で展示未入力のときの実力）
-    def _eval2_mask(races, w):
+    def _eval2_mask(races, w, mask=(3,)):
         hit=0; ll=0.0
         for d,vc,ents,order,pay,extra in races:
             s=[]
             for e,ex in zip(ents,extra):
-                ex2=list(ex); ex2[3]=0.0
+                ex2=list(ex)
+                for i in mask:
+                    if i < len(ex2): ex2[i]=0.0
                 s.append(sum(wi*fi for wi,fi in zip(w, features(e,vc)+ex2)))
             p=softmax(s); hit+=max(range(6),key=lambda i:p[i])==order[0]
             ll+=-math.log(max(p[order[0]],1e-12))
@@ -206,6 +208,8 @@ def run_learn(db_path) -> str:
     h3,l3,r31,r35=_eval2(valid,w3)
     lines.append(f"  学習v3（展示順位・直近調子・場×枠追加）: ◎的中率{h3*100:.1f}% / Log Loss {l3:.4f} / "
                  f"3連単回収率 ◎1点{r31*100:.1f}%・上位5点{r35*100:.1f}%")
+    hm3,lm3=_eval2_mask(valid,w3,mask=(3,6,7,8))
+    lines.append(f"  学習v3・展示なし（展示取得前の画面予測）: ◎的中率{hm3*100:.1f}% / Log Loss {lm3:.4f}")
     if l3 < l2:
         out3 = Path(db_path).parent / "model_weights_v3.json"
         out3.write_text(json.dumps({"weights": w3, "valid_logloss": l3}, ensure_ascii=False))
