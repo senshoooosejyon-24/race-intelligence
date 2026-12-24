@@ -241,3 +241,39 @@ def store_results(db: sqlite3.Connection, d: date, results: list[dict]) -> int:
                         pay["combination"], pay["payout_yen"], pay["popularity"]))
     db.commit()
     return len(results)
+
+# --- 直前情報（展示タイム・風・波）公式ページから低頻度取得 ---
+import re as _re, time as _time, urllib.request as _urlreq
+_before_cache: dict = {}
+_last_before_fetch = 0.0
+
+def parse_beforeinfo(html: str) -> dict:
+    text = _re.sub(r"<[^>]+>", " ", html)
+    exh = [float(x) for x in _re.findall(r"\d+\.\d\s*kg\s+(\d\.\d\d)\b", text)][:6]
+    wind = _re.search(r"風速\s*(\d+)\s*m", text)
+    wave = _re.search(r"波高\s*(\d+)\s*cm", text)
+    return {"exhibition": exh,
+            "wind_m": int(wind.group(1)) if wind else None,
+            "wave_cm": int(wave.group(1)) if wave else None}
+
+def fetch_beforeinfo(day, venue_code: int, race_no: int) -> dict:
+    """公式直前情報ページを1レース分だけ取得（60秒キャッシュ、3秒間隔）。"""
+    global _last_before_fetch
+    key = (str(day), venue_code, race_no)
+    hit = _before_cache.get(key)
+    if hit and _time.time() - hit[0] < 60:
+        return hit[1]
+    wait = 3.0 - (_time.time() - _last_before_fetch)
+    if wait > 0:
+        _time.sleep(wait)
+    hd = str(day).replace("-", "")
+    url = (f"https://www.boatrace.jp/owpc/pc/race/beforeinfo"
+           f"?hd={hd}&jcd={venue_code:02d}&rno={race_no}")
+    req = _urlreq.Request(url, headers={
+        "User-Agent": "RACE-INTELLIGENCE personal research (low frequency)"})
+    _last_before_fetch = _time.time()
+    with _urlreq.urlopen(req, timeout=20) as r:
+        html = r.read().decode("utf-8", "ignore")
+    result = parse_beforeinfo(html)
+    _before_cache[key] = (_time.time(), result)
+    return result

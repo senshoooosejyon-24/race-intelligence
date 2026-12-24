@@ -68,8 +68,20 @@ ${r.entrants.map(e=>`<div class="row"><span class="${e===top?'top':''}">${e===to
 <div class="row">${r.entrants.map(e=>`<input id="exh-${r.venue_code}-${r.race_no}-${e.frame}" type="number" step="0.01" placeholder="${e.frame}号艇 展示" style="width:31%">`).join('')}</div>
 <div class="row"><input id="wind-${r.venue_code}-${r.race_no}" type="number" step="1" placeholder="風 m" style="width:31%">
 <input id="wave-${r.venue_code}-${r.race_no}" type="number" step="1" placeholder="波 cm" style="width:31%"></div>
-<button onclick="upd(${r.venue_code},${r.race_no})">展示を入れて予測を更新</button>
+<button onclick="auto(${r.venue_code},${r.race_no})">展示を自動取得して予測を更新</button>
+<button onclick="upd(${r.venue_code},${r.race_no})">手入力の展示で更新</button>
 </div>`;}
+async function auto(vc,rno){
+ const d=await (await fetch(`/api/beforeinfo?vc=${vc}&rno=${rno}`)).json();
+ if(d.error){alert(d.error);return;}
+ d.exhibition.forEach((x,i)=>{document.getElementById(`exh-${vc}-${rno}-${i+1}`).value=x;});
+ if(d.wind_m!=null)document.getElementById(`wind-${vc}-${rno}`).value=d.wind_m;
+ if(d.wave_cm!=null)document.getElementById(`wave-${vc}-${rno}`).value=d.wave_cm;
+ const r=ALL.find(x=>x.venue_code===vc&&x.race_no===rno);
+ r.entrants=d.entrants; r.trifecta_top=d.trifecta_top; r.model=d.model;
+ const y=window.scrollY; render(); window.scrollTo(0,y);
+ alert('展示を取得して予測を更新しました');
+}
 async function upd(vc,rno){
  const exh=[1,2,3,4,5,6].map(f=>document.getElementById(`exh-${vc}-${rno}-${f}`).value).join(',');
  const wind=document.getElementById(`wind-${vc}-${rno}`).value||0;
@@ -183,6 +195,31 @@ class Handler(BaseHTTPRequestHandler):
                     ents, stats, fstats, exhibition=exh, wind_m=wind, wave_cm=wave,
                     recent=recent, vfstats=vfstats, venue_code=vc))
                 body = json.dumps(pred, ensure_ascii=False)
+            except Exception as e:
+                body = json.dumps({"error": str(e)}, ensure_ascii=False)
+            self._send(body.encode(), "application/json; charset=utf-8")
+        elif u.path == "/api/beforeinfo":
+            try:
+                day = q.get("date", [str(date.today())])[0]
+                vc = int(q["vc"][0]); rno = int(q["rno"][0])
+                info = boat.fetch_beforeinfo(day, vc, rno)
+                if len(info["exhibition"]) < 6:
+                    raise ValueError("展示タイムがまだ公開されていません（締切30分前ごろから）")
+                db = boat.init_db(DB)
+                stats, fstats, recent, vfstats = load_stats(db)
+                ents = [Entrant(frame=r[0], reg_no=r[1], name=r[2], grade=r[3],
+                                national_win_rate=r[4], national_top2_rate=r[5],
+                                local_win_rate=r[6], motor_top2_rate=r[7], boat_top2_rate=r[8])
+                        for r in db.execute(
+                            "SELECT frame,reg_no,name,grade,national_win_rate,national_top2_rate,"
+                            "local_win_rate,motor_top2_rate,boat_top2_rate FROM entrants "
+                            "WHERE race_date=? AND venue_code=? AND race_no=? ORDER BY frame",
+                            (day, vc, rno))]
+                pred = predict(ents, vc, extra=extra_features(
+                    ents, stats, fstats, exhibition=info["exhibition"],
+                    wind_m=info["wind_m"] or 0, wave_cm=info["wave_cm"] or 0,
+                    recent=recent, vfstats=vfstats, venue_code=vc))
+                body = json.dumps({**info, **pred}, ensure_ascii=False)
             except Exception as e:
                 body = json.dumps({"error": str(e)}, ensure_ascii=False)
             self._send(body.encode(), "application/json; charset=utf-8")
