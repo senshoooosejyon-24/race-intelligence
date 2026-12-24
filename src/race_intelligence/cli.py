@@ -34,6 +34,8 @@ def _load_and_store(text: str, d: date, source: str) -> bool:
     print(f"Stored {n} races / {sum(len(r.entrants) for r in races)} entrants for {d}.")
     return True
 
+sys.stdout.reconfigure(line_buffering=True)
+
 def main(argv: list[str]) -> int:
     if not argv:
         print(__doc__); return 2
