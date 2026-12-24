@@ -1,0 +1,112 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RACE INTELLIGENCE</title><style>
+:root{--bg:#06231a;--card:#0b3527;--gold:#c9a227;--ink:#f5f1e6;--mut:#a9b8ae;--line:#17503c}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);
+font-family:-apple-system,"Hiragino Sans",sans-serif}
+header{padding:18px 16px 6px;max-width:880px;margin:auto}
+h1{margin:0;font-size:22px;letter-spacing:.12em}h1 span{color:var(--gold)}
+.sub{color:var(--mut);font-size:13px;margin-top:4px}
+main{padding:10px 16px 48px;max-width:880px;margin:auto}
+.back{background:none;border:0;color:var(--gold);font-size:16px;padding:8px 0;cursor:pointer}
+h2{margin:8px 0 12px;font-size:20px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.venue{background:var(--card);border:1px solid var(--line);border-radius:14px;
+padding:16px 14px;cursor:pointer;text-align:left;color:var(--ink)}
+.venue b{font-size:19px;display:block}
+.venue small{color:var(--mut)}
+.next{color:var(--gold);font-weight:700}
+.race{display:flex;justify-content:space-between;align-items:center;width:100%;
+background:var(--card);border:1px solid var(--line);border-radius:12px;
+padding:14px;margin:8px 0;color:var(--ink);cursor:pointer;font-size:16px;text-align:left}
+.race b{font-size:18px}.race small{color:var(--mut);display:block;margin-top:2px}
+.deadline{color:var(--gold);font-weight:700;white-space:nowrap}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin:10px 0}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th{color:var(--mut);font-weight:400;font-size:12px;text-align:left;padding:6px 4px}
+td{padding:9px 4px;border-top:1px solid var(--line);vertical-align:middle}
+.frame{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;
+border-radius:6px;font-weight:800;font-size:15px}
+.f1{background:#fff;color:#111}.f2{background:#222;color:#fff;border:1px solid #555}
+.f3{background:#d32f2f;color:#fff}.f4{background:#1565c0;color:#fff}
+.f5{background:#f9d616;color:#111}.f6{background:#2e7d32;color:#fff}
+.top td{background:rgba(201,162,39,.12)}
+.mark{color:var(--gold);font-weight:800}
+.bar{height:6px;background:#04231a;border-radius:3px;overflow:hidden;margin-top:4px}
+.bar i{display:block;height:100%;background:var(--gold)}
+.bigbtn{background:var(--gold);color:#06231a;border:0;font-weight:800;font-size:17px;
+width:100%;padding:16px;border-radius:12px;margin:12px 0;cursor:pointer}
+.bigbtn:disabled{opacity:.55}
+.ghostbtn{background:none;color:var(--mut);border:1px solid var(--line);font-size:14px;
+width:100%;padding:11px;border-radius:12px;cursor:pointer}
+.tri{display:flex;justify-content:space-between;padding:9px 4px;border-top:1px solid var(--line);font-size:16px}
+.tri:first-of-type{border-top:0}
+.note{color:var(--mut);font-size:13px;line-height:1.6}
+.exh{color:var(--gold);font-weight:700}
+</style></head><body>
+<header><h1>RACE <span>INTELLIGENCE</span></h1>
+<div class="sub" id="statusLine">読み込み中…</div></header>
+<main id="view"></main>
+<script>
+let ALL=[],DATE='';
+const view=document.getElementById('view');
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function venues(){
+ const names=[...new Set(ALL.map(r=>r.venue))];
+ view.innerHTML='<h2>開催場を選ぶ</h2><div class="grid">'+names.map(n=>{
+  const rs=ALL.filter(r=>r.venue===n).sort((a,b)=>(a.deadline||'99').localeCompare(b.deadline||'99'));
+  return `<button class="venue" onclick="races('${n}')"><b>${n}</b>
+   <small>${rs.length}レース</small><br><span class="next">次 ${rs[0].race_no}R 締切 ${rs[0].deadline||'-'}</span></button>`;
+ }).join('')+'</div><p class="note">場を選ぶ → レースを選ぶ → 「展示を自動取得」を押す、の3ステップです。展示は締切30分前ごろから取得できます。</p>';
+ window.scrollTo(0,0);
+}
+function races(name){
+ const rs=ALL.filter(r=>r.venue===name).sort((a,b)=>a.race_no-b.race_no);
+ view.innerHTML=`<button class="back" onclick="venues()">‹ 開催場へ戻る</button><h2>${name}</h2>`+
+ rs.map(r=>{const top=r.entrants.reduce((a,e)=>e.p1>a.p1?e:a,r.entrants[0]);
+  return `<button class="race" onclick="detail('${name}',${r.race_no})">
+   <span><b>${r.race_no}R</b><small>${esc((r.title||'').replace(/Ｈ１８００ｍ/g,'1800m'))}　◎ ${top.frame}号艇 ${esc(top.name)} ${(top.p1*100).toFixed(0)}%</small></span>
+   <span class="deadline">締切 ${r.deadline||'-'}</span></button>`;}).join('');
+ window.scrollTo(0,0);
+}
+function detail(name,rno){
+ const r=ALL.find(x=>x.venue===name&&x.race_no===rno);
+ const top=r.entrants.reduce((a,e)=>e.p1>a.p1?e:a,r.entrants[0]);
+ view.innerHTML=`<button class="back" onclick="races('${name}')">‹ ${name}のレース一覧へ戻る</button>
+ <h2>${name} ${rno}R <span class="deadline" style="font-size:16px">締切 ${r.deadline||'-'}</span></h2>
+ <div class="note">${esc((r.title||'').replace(/Ｈ１８００ｍ/g,'1800m'))}${r.exhibition?'　<span class="exh">展示反映済み</span>':''}</div>
+ <button class="bigbtn" id="autoBtn" onclick="auto('${name}',${rno})">展示を自動取得して予測を更新</button>
+ <div class="card"><table><tr><th>枠</th><th>選手</th><th>級</th><th>展示</th><th style="width:34%">1着確率</th></tr>
+ ${r.entrants.map(e=>`<tr class="${e===top?'top':''}">
+  <td><span class="frame f${e.frame}">${e.frame}</span></td>
+  <td>${e===top?'<span class="mark">◎</span> ':''}${esc(e.name)}</td>
+  <td>${esc(e.grade)}</td>
+  <td class="exh">${r.exhibition?r.exhibition[e.frame-1].toFixed(2):'-'}</td>
+  <td><b>${(e.p1*100).toFixed(1)}%</b><div class="bar"><i style="width:${e.p1*100}%"></i></div></td></tr>`).join('')}
+ </table></div>
+ <div class="card"><b>3連単のおすすめ上位</b>
+ ${r.trifecta_top.slice(0,5).map((t,i)=>`<div class="tri"><span>${i+1}位　${t.combination.split('-').map(f=>`<span class="frame f${f}" style="width:24px;height:24px;font-size:13px">${f}</span>`).join(' ')}</span><span>${(t.probability*100).toFixed(2)}%</span></div>`).join('')}
+ </div>
+ <p class="note">確率は過去2年・約11万レースで学習し、未使用期間で検証したモデル（◎的中率56.2%）です。当たりを保証するものではありません。投票の自動実行は行いません。</p>`;
+ window.scrollTo(0,0);
+}
+async function auto(name,rno){
+ const r=ALL.find(x=>x.venue===name&&x.race_no===rno);
+ const btn=document.getElementById('autoBtn');
+ btn.disabled=true;btn.textContent='公式サイトから展示を取得中…';
+ try{
+  const d=await (await fetch(`/api/beforeinfo?vc=${r.venue_code}&rno=${rno}`)).json();
+  if(d.error){alert(d.error);btn.disabled=false;btn.textContent='展示を自動取得して予測を更新';return;}
+  r.entrants=d.entrants;r.trifecta_top=d.trifecta_top;r.exhibition=d.exhibition;
+  detail(name,rno);
+ }catch(e){alert('取得に失敗しました。もう一度押してください。');btn.disabled=false;btn.textContent='展示を自動取得して予測を更新';}
+}
+(async()=>{
+ const d=await (await fetch('/api/races')).json();
+ ALL=d.races;DATE=d.date;
+ document.getElementById('statusLine').textContent=
+  d.date+'　'+[...new Set(ALL.map(r=>r.venue))].length+'場 '+ALL.length+'レース';
+ if(!ALL.length){view.innerHTML='<div class="card">まだレースデータが入っていません。黒い画面（ターミナル）の表示を写真で送ってください。</div>';return;}
+ venues();
+})();
+</script></body></html>
