@@ -33,7 +33,7 @@ def _load(db):
         if len(ents) == 6 and len(order) == 3:
             pay = db.execute(
                 "SELECT combination,payout_yen FROM payouts WHERE race_date=? AND venue_code=? "
-                "AND race_no=? AND bet_type LIKE '%3連単%'", (d, vc, rno)).fetchone()
+                "AND race_no=? AND bet_type='３連単'", (d, vc, rno)).fetchone()
             races.append((d, vc, ents, order, pay))
     return races
 
