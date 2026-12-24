@@ -16,6 +16,7 @@ def _load(db):
         "ON x.race_date=r.race_date AND x.venue_code=r.venue_code AND x.race_no=r.race_no "
         "ORDER BY r.race_date,r.venue_code,r.race_no").fetchall()
     races = []
+    stats, fstats = {}, {}
     for d, vc, rno in keys:
         ents = [Entrant(frame=r[0], reg_no=r[1], name=r[2], grade=r[3],
                         national_win_rate=r[4], national_top2_rate=r[5],
@@ -28,23 +29,47 @@ def _load(db):
         fin = {r[0]: r[1] for r in db.execute(
             "SELECT frame,position FROM finishes WHERE race_date=? AND venue_code=? AND race_no=?",
             (d, vc, rno))}
+        exh = {r[0]: r[1] for r in db.execute(
+            "SELECT frame,exhibition FROM finishes WHERE race_date=? AND venue_code=? AND race_no=?",
+            (d, vc, rno))}
+        wx = db.execute("SELECT wind_m,wave_cm FROM results WHERE race_date=? AND venue_code=? AND race_no=?",
+                        (d, vc, rno)).fetchone() or (0, 0)
         order = [i for i, e in enumerate(ents) if fin.get(e.frame) in (1, 2, 3)]
         order.sort(key=lambda i: fin[ents[i].frame])
         if len(ents) == 6 and len(order) == 3:
             pay = db.execute(
                 "SELECT combination,payout_yen FROM payouts WHERE race_date=? AND venue_code=? "
                 "AND race_no=? AND bet_type='３連単'", (d, vc, rno)).fetchone()
-            races.append((d, vc, ents, order, pay))
+            times=[exh.get(e.frame) for e in ents]
+            ok=[x for x in times if x]
+            mean=sum(ok)/len(ok) if ok else 0
+            extra=[]
+            for e,x in zip(ents,times):
+                st=stats.get(e.reg_no,[0,0,0]); fst=fstats.get((e.reg_no,e.frame),[0,0])
+                extra.append([
+                    (st[1]+3)/(st[0]+18)-1/6,          # 選手の過去勝率（平滑化）
+                    (st[2]+9)/(st[0]+18)-1/3,          # 過去2連対率
+                    (fst[1]+2)/(fst[0]+12)-1/6,        # その枠での過去勝率
+                    (mean-x)/0.1 if x and mean else 0.0,  # 展示タイム（速いほど+）
+                    (wx[0] or 0)/5.0 if e.frame==1 else 0.0,   # 風×1号艇
+                    (wx[1] or 0)/10.0 if e.frame==1 else 0.0,  # 波×1号艇
+                ])
+            races.append((d, vc, ents, order, pay, extra))
+            for e in ents:
+                pos=fin.get(e.frame)
+                if pos:
+                    st=stats.setdefault(e.reg_no,[0,0,0]); st[0]+=1; st[1]+=pos==1; st[2]+=pos<=2
+                    fst=fstats.setdefault((e.reg_no,e.frame),[0,0]); fst[0]+=1; fst[1]+=pos==1
     return races
 
-def _train(races, lr=0.3):
+def _train(races, lr=0.3, extra_dim=0):
     epochs = max(60, min(300, 400000 // max(len(races),1)))
-    dim = len(FEATURE_NAMES)
+    dim = len(FEATURE_NAMES) + extra_dim
     w = [0.0] * dim
     # 非ゼロ特徴だけ保持して高速化（枠ダミー+数値5+場別1号艇）
-    X = [[[(j, v) for j, v in enumerate(features(e, vc)) if v] for e in ents]
-         for _, vc, ents, _, _ in races]
-    orders = [order for _, _, _, order, _ in races]
+    X = [[[(j, v) for j, v in enumerate(features(e, vc) + (ex[:extra_dim] if extra_dim else [])) if v]
+          for e, ex in zip(ents, extra)] for _, vc, ents, _, _, extra in races]
+    orders = [order for _, _, _, order, _, _ in races]
     n = len(races)
     for ep in range(epochs):
         grad = [0.0] * dim
@@ -69,7 +94,7 @@ def _train(races, lr=0.3):
 
 def _evaluate(races, strength_fn):
     hit = frame1 = 0; ll = 0.0; tri_stake = tri_pay = tri5_pay = 0
-    for d, vc, ents, order, pay in races:
+    for d, vc, ents, order, pay, extra in races:
         s = [strength_fn(e, vc) for e in ents]
         p = softmax(s)
         top = max(range(len(ents)), key=lambda i: p[i])
@@ -95,7 +120,7 @@ def _segments(races, w):
     """見送り条件の材料: ◎の確率帯ごとに3連単◎1点の回収率を見る。"""
     bands = [(0.3,0.4),(0.4,0.5),(0.5,0.6),(0.6,0.7),(0.7,1.01)]
     agg = {b:[0,0,0] for b in bands}  # races, hits, payout
-    for d, vc, ents, order, pay in races:
+    for d, vc, ents, order, pay, extra in races:
         if not pay: continue
         s=[sum(wi*fi for wi,fi in zip(w,features(e,vc))) for e in ents]
         triples=sorted(plackett_luce_top3(s).items(), key=lambda kv:-kv[1])
@@ -135,6 +160,27 @@ def run_learn(db_path) -> str:
         f"  参考 1号艇固定  : 的中率{base['frame1']*100:.1f}%",
     ]
     lines += _segments(valid, w)
+    w2 = _train(train, extra_dim=6)
+    v2 = _evaluate(valid, lambda e, vc, ex=None: 0) if False else None
+    # v2はextra込みで評価する
+    def _eval2(races, w):
+        hit=0; ll=0.0; stake=pay1=pay5=0
+        for d,vc,ents,order,pay,extra in races:
+            s=[sum(wi*fi for wi,fi in zip(w, features(e,vc)+ex)) for e,ex in zip(ents,extra)]
+            p=softmax(s); top=max(range(6),key=lambda i:p[i]); hit+=top==order[0]
+            ll+=-math.log(max(p[order[0]],1e-12))
+            if pay:
+                triples=sorted(plackett_luce_top3(s).items(),key=lambda kv:-kv[1])
+                combos=["-".join(str(ents[i].frame) for i in c) for c,_ in triples]
+                stake+=100
+                if combos[0]==pay[0]: pay1+=pay[1]
+                if pay[0] in combos[:5]: pay5+=pay[1]
+        n=len(races)
+        return hit/n, ll/n, (pay1/stake if stake else 0), (pay5/(stake*5) if stake else 0)
+    h2,l2,r21,r25=_eval2(valid,w2)
+    lines.append(f"  学習v2（選手過去成績・展示・風波追加）: ◎的中率{h2*100:.1f}% / Log Loss {l2:.4f} / "
+                 f"3連単回収率 ◎1点{r21*100:.1f}%・上位5点{r25*100:.1f}%")
+    lines.append("  ※展示タイムは直前情報で分かる値。画面への組み込みはv2が勝った場合に次段階で行います。")
     if learned["logloss"] < base["logloss"]:
         out = Path(db_path).parent / "model_weights.json"
         out.write_text(json.dumps({"weights": w, "features": FEATURE_NAMES,
